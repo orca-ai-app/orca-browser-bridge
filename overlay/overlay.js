@@ -190,7 +190,7 @@
   }
 
   function cleanName(raw) {
-    // Strip post-nominals: "Paddy Willis, FRSA" → "Paddy Willis"
+    // Strip post-nominals: "Alex Doe, FRSA" → "Alex Doe"
     // Also handles: "Dr John Smith OBE", "Jane Doe (She/Her)", "Bob Jones MBA"
     const POST_NOMINALS = /[,;]\s*(FRSA|OBE|MBE|CBE|DBE|KBE|FCA|FCCA|FCMA|ACMA|CIPD|FCIPD|PhD|DPhil|MBA|MSc|BSc|BA|MA|LLB|LLM|FRS|FRICS|MRICS|CEng|MICE|MIET|CMgr|FCMI|FBCS|CITP|JP|DL|QC|KC)\b.*/gi
     let name = raw.replace(POST_NOMINALS, '')

@@ -58,7 +58,7 @@ function humaniseFactKey(key) {
   const lower = key.toLowerCase()
   if (MAP[lower]) return MAP[lower]
 
-  // Alt email keys like "alt_email_paddy@foo.com" -> skip (handled separately)
+  // Alt email keys like "alt_email_sam@example.com" -> skip (handled separately)
   if (lower.startsWith('alt_email_')) return null
 
   // Generic: replace underscores, title case
