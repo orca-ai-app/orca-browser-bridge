@@ -60,7 +60,13 @@
         harvestProfileLocation().then(sendResponse)
         return true
 
-      // LinkedIn messaging (godmode inbox triage) — runs in a BACKGROUND tab,
+      // Company page -> organisation id, route B of linkedin_company_id
+      // (background tab, read once, closed by the worker). Eval-free.
+      case 'orca-company-id':
+        harvestCompanyId().then(sendResponse)
+        return true
+
+      // LinkedIn messaging (inbox triage) — runs in a BACKGROUND tab,
       // nothing here may assume window focus.
       case 'orca-linkedin-list-conversations':
         linkedinListConversations(msg.limit, msg.unreadOnly).then(sendResponse)
@@ -415,9 +421,46 @@
     }
   }
 
+  // The company page's own id, from the top card's attributes (the same
+  // anchors the worker reads in raw HTML). Returns every distinct id found,
+  // so the worker can refuse a page that names more than one, and the name
+  // from the top card's heading.
+  const COMPANY_ANCHOR_SELECTOR =
+    '[componentkey^="pages.topCard."], [id^="pages.topCard."], [id^="organizationFollowDrawer-"], [componentkey^="pages.section.StickyTopCard."]'
+
+  function harvestReadCompanyId() {
+    const ids = new Set()
+    let card = null
+    document.querySelectorAll(COMPANY_ANCHOR_SELECTOR).forEach((el) => {
+      const key = `${el.getAttribute('componentkey') || ''} ${el.id || ''}`
+      const m = /(?:pages\.topCard\.|organizationFollowDrawer-|pages\.section\.StickyTopCard\.)(\d+)/.exec(key)
+      if (!m) return
+      ids.add(m[1])
+      if (!card && /pages\.topCard\./.test(key)) card = el
+    })
+    if (ids.size === 0) return null
+    const heading = card && card.querySelector('h1, h2')
+    const name = heading ? (heading.textContent || '').replace(/\s+/g, ' ').trim().substring(0, 200) : ''
+    return { ids: [...ids], name: name || null }
+  }
+
+  async function harvestCompanyId() {
+    try {
+      for (let i = 0; i < 16; i++) {
+        const found = harvestReadCompanyId()
+        if (found) return { ...found, page: harvestPageInfo(false) }
+        await harvestSleep(500)
+      }
+      return { ids: [], name: null, page: harvestPageInfo(true) }
+    } catch (e) {
+      return { ids: [], name: null, error: e.message, page: harvestPageInfo(true) }
+    }
+  }
+
   // Test hook. Content scripts run in an isolated world, so the page cannot
   // see this; the Orca repo's jsdom tests use it to exercise the extraction.
   window.__orcaHarvest = {
+    harvestReadCompanyId,
     harvestPostRoot,
     harvestExpandMore,
     harvestExtractBody,
@@ -972,7 +1015,7 @@
       ])?.textContent?.trim() || ''
 
       // The snippet is prefixed with the last sender ("You: ..." / "Jay: ...").
-      // If the last message is Chris's, the conversation is already handled.
+      // If the last message is the owner's, the conversation is already handled.
       const lastFromMe = /^\s*you\s*:/i.test(snippet) ||
         (!!ownFirst && new RegExp('^\\s*' + ownFirst + '\\s*:', 'i').test(snippet))
 

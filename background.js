@@ -7,13 +7,13 @@
  */
 
 // Two Orca desktops can run side by side on this machine: Orca.app (orca-mac,
-// the day-to-day automation host) on 19840 and Orca Godmode (LinkedIn inbox
-// triage) on 19841. The extension maintains a socket to EACH; commands are
+// the day-to-day automation host) on 19840 and a second Orca instance on
+// 19841. The extension maintains a socket to EACH; commands are
 // answered on the socket they arrived from, so both apps get served without
 // fighting over one port.
 const WS_ENDPOINTS = [
   'ws://127.0.0.1:19840', // Orca.app (orca-mac)
-  'ws://127.0.0.1:19841', // Orca Godmode
+  'ws://127.0.0.1:19841', // second Orca instance
 ]
 const RECONNECT_BASE_MS = 1000
 const RECONNECT_MAX_MS = 30000
@@ -259,7 +259,10 @@ async function handleCommand(request) {
       case 'linkedin_probe':
         return await cmdLinkedinProbe(id)
 
-      // LinkedIn messaging (godmode inbox triage) — background-tab, passive,
+      case 'linkedin_company_id':
+        return await cmdLinkedinCompanyId(id, params)
+
+      // LinkedIn messaging (inbox triage) — background-tab, passive,
       // NEVER focuses a tab or window
       case 'linkedin_ensure_messaging_tab':
         return await cmdLinkedInEnsureMessagingTab(id)
@@ -274,7 +277,7 @@ async function handleCommand(request) {
         return await cmdLinkedInMessagingAction(id, 'orca-linkedin-send-dm', params, 25000)
 
       // WhatsApp Web — routes to the content script on an open web.whatsapp.com
-      // tab. Only godmode sends these today; they are inert in any build that
+      // tab. They are inert in any build that
       // does not, which is why the extension can stay a single artefact.
       case 'whatsapp_list_chats':
         return await cmdWhatsAppAction(id, 'orca-whatsapp-list-chats', params)
@@ -335,7 +338,7 @@ async function cmdGetActiveTab(id) {
 // and with it LinkedIn's infinite scroll, stops. The app asks for this only
 // overnight (linkedinHarvest.harvestMayFocusChrome), when nobody is using the
 // Mac; in the day the tab opens as the active tab but the window stays where
-// Chris put it, so the harvest never jumps in front of his work. If the
+// the owner put it, so the harvest never jumps in front of their work. If the
 // screen itself is off or locked, nothing an extension does makes a window
 // visible; the page reports its visibility so the app can say so.
 async function focusHarvestTab(tabId) {
@@ -528,6 +531,202 @@ async function cmdLinkedinProbe(id) {
   }
 }
 
+// ============================================================
+// LinkedIn company page -> organisation id (3.8.0)
+// ============================================================
+//
+// The set-up wizard tags companies in posts, which needs the page's
+// urn:li:organization:<id>. The app paces every call (at most 3 LinkedIn
+// loads a sitting, 60 s apart) and judges block pages; this side only reads.
+//
+// Which token to trust (checked on a real company page, 5 Nov 2026):
+//   - pages.topCard.<id>, organizationFollowDrawer-<id> and
+//     pages.section.StickyTopCard.<id> each carry exactly one id, the page's
+//     own, in both the raw server HTML and the rendered page.
+//   - urn:li:organization:<id> appears only in the raw payload, and other
+//     organisations (affiliated and similar pages) can outnumber the page's
+//     own id. It is NEVER used to pick the id.
+//   - urn:li:fsd_company:<id> and "companyId" JSON belong to older layouts
+//     and are kept as a fallback only.
+// These are front-end keys LinkedIn can rename without notice, so the reader
+// fails loudly (not_found / ambiguous) rather than guess: a wrong URN would
+// tag someone else's Page in public.
+//
+// Route A (default): one fetch with Chrome's own cookies, no tab, nothing
+// rendered. Route B (params.via === 'tab', the app asks only after route A
+// found no id, and counts it as a second load): one background tab, never
+// focused, read by the content script, always closed. No eval anywhere.
+
+const COMPANY_ID_PRIMARY = [
+  ['topCard', /pages\.topCard\.(\d+)/g],
+  ['followDrawer', /organizationFollowDrawer-(\d+)/g],
+  ['stickyTopCard', /pages\.section\.StickyTopCard\.(\d+)/g],
+]
+const COMPANY_ID_LEGACY = [
+  ['fsdCompany', /urn:li:fsd_company:(\d+)/g],
+  ['companyIdJson', /"companyId"\s*:\s*"?(\d+)/g],
+]
+
+function distinctMatches(text, re) {
+  const out = new Set()
+  re.lastIndex = 0
+  let m
+  while ((m = re.exec(text)) !== null) out.add(m[1])
+  return [...out]
+}
+
+// Pure: which organisation id a company page's HTML belongs to.
+// Returns { id, source } or { error: 'not_found' | 'ambiguous', ids? }.
+function parseCompanyIdHtml(html) {
+  const text = String(html || '')
+  const seen = new Set()
+  let source = null
+  for (const [name, re] of COMPANY_ID_PRIMARY) {
+    const ids = distinctMatches(text, re)
+    if (ids.length && !source) source = name
+    ids.forEach((v) => seen.add(v))
+  }
+  if (seen.size === 1) return { id: [...seen][0], source }
+  if (seen.size > 1) return { error: 'ambiguous', ids: [...seen].slice(0, 5) }
+  // Older layouts: accept a legacy token only when it names one id.
+  for (const [name, re] of COMPANY_ID_LEGACY) {
+    const ids = distinctMatches(text, re)
+    if (ids.length === 1) return { id: ids[0], source: name }
+    if (ids.length > 1) return { error: 'ambiguous', ids: ids.slice(0, 5) }
+  }
+  return { error: 'not_found' }
+}
+
+function decodeHtmlEntities(s) {
+  return s
+    .replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n)))
+    .replace(/&#x([0-9a-f]+);/gi, (_, n) => String.fromCharCode(parseInt(n, 16)))
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&amp;/g, '&')
+}
+
+// The page's display name from its <title> ("Acme: Home | LinkedIn"), or
+// null. The raw HTML is a streamed payload, so the title is the dependable
+// place; og:title is absent for a logged-in session.
+function companyNameFromTitle(title) {
+  let t = decodeHtmlEntities(String(title || '')).replace(/\s+/g, ' ').trim()
+  t = t.replace(/^\(\d+\+?\)\s*/, '') // "(3) Acme | LinkedIn": notification count
+  t = t.replace(/\s*\|\s*LinkedIn\s*$/i, '')
+  t = t.replace(/:\s*(Home|About|Posts|Jobs|People|Life|Events|Videos|Products|Overview)\s*$/i, '')
+  t = t.trim()
+  if (!t || /^linkedin$/i.test(t)) return null
+  return t.substring(0, 200)
+}
+
+function htmlTitle(html) {
+  const m = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(String(html || ''))
+  return m ? m[1] : ''
+}
+
+// Only LinkedIn company and showcase pages, so the command can never be used
+// as a general fetcher with the user's cookies.
+function companyPageUrl(raw) {
+  try {
+    const u = new URL(String(raw || ''))
+    if (u.protocol !== 'https:' || !/(^|\.)linkedin\.com$/i.test(u.hostname)) return null
+    const m = /^\/(company|showcase)\/([^/?#]+)\/?/i.exec(u.pathname)
+    if (!m) return null
+    return `https://www.linkedin.com/${m[1].toLowerCase()}/${m[2]}/`
+  } catch {
+    return null
+  }
+}
+
+// Where a request landed: a login, checkpoint or non-company page.
+function classifyCompanyLanding(finalUrl) {
+  const path = (() => {
+    try {
+      return new URL(finalUrl).pathname
+    } catch {
+      return ''
+    }
+  })()
+  if (/\/checkpoint(\/|$)/i.test(path)) return 'checkpoint'
+  if (/\/(login|uas\/login|authwall|signup)(\/|$)/i.test(path)) return 'not_logged_in'
+  if (!/^\/(company|showcase)\//i.test(path)) return 'not_found'
+  return null
+}
+
+function landingError(landing, page) {
+  return landing === 'not_found' ? { error: 'not_found', reason: 'page', page } : { error: landing, page }
+}
+
+function companyResult(id, source, name, page) {
+  return { urn: `urn:li:organization:${id}`, id, name, source, page }
+}
+
+async function cmdLinkedinCompanyId(id, params) {
+  const url = companyPageUrl(params?.url)
+  if (!url) return success(id, { error: 'not_a_company_url' })
+  if (params?.via === 'tab') return success(id, await companyIdViaTab(url))
+  return success(id, await companyIdViaFetch(url))
+}
+
+async function companyIdViaFetch(url) {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), 20000)
+  try {
+    const res = await fetch(url, { method: 'GET', redirect: 'follow', credentials: 'include', signal: controller.signal })
+    const finalUrl = (res.url || url).split('?')[0]
+    const page = { url: finalUrl, title: '', status: res.status }
+    if (res.status === 429 || res.status === 999) return { error: 'rate_limited', page }
+    const landing = classifyCompanyLanding(finalUrl)
+    if (landing) return landingError(landing, page)
+    if (res.status === 404) return { error: 'not_found', reason: 'page', page }
+    const html = await res.text()
+    page.title = decodeHtmlEntities(htmlTitle(html)).trim().substring(0, 200)
+    if (!res.ok) return { error: 'not_found', reason: 'page', page }
+    const parsed = parseCompanyIdHtml(html)
+    if (parsed.error) return { error: parsed.error, reason: parsed.error === 'not_found' ? 'no_id' : undefined, page }
+    return companyResult(parsed.id, parsed.source, companyNameFromTitle(page.title), page)
+  } catch (e) {
+    return { error: 'fetch_failed', message: e.message }
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+async function companyIdViaTab(url) {
+  let tab = null
+  try {
+    tab = await chrome.tabs.create({ url, active: false })
+    // Up to ~10 s for the page to load; a background tab loads throttled.
+    for (let i = 0; i < 40; i++) {
+      await sleep(250)
+      const t = await chrome.tabs.get(tab.id)
+      if (t.status === 'complete' && t.url && !t.url.startsWith('about:')) break
+    }
+    const settled = await chrome.tabs.get(tab.id)
+    const finalUrl = (settled.url || url).split('?')[0]
+    const landing = classifyCompanyLanding(finalUrl)
+    if (landing) return landingError(landing, { url: finalUrl, title: settled.title || '' })
+    const read = (await sendToContentScript(tab.id, 'orca-company-id', {}, 12000)) || {}
+    const page = read.page || { url: finalUrl, title: settled.title || '' }
+    const ids = Array.isArray(read.ids) ? read.ids : []
+    if (ids.length > 1) return { error: 'ambiguous', ids: ids.slice(0, 5), page }
+    if (ids.length === 0) return { error: 'not_found', reason: 'no_id', page }
+    return companyResult(ids[0], 'topCard', read.name || companyNameFromTitle(page.title), page)
+  } catch (e) {
+    return { error: 'fetch_failed', message: e.message }
+  } finally {
+    if (tab && tab.id) {
+      try {
+        await chrome.tabs.remove(tab.id)
+      } catch (e) {
+        /* tab already gone */
+      }
+    }
+  }
+}
+
 // "Copy link to post" yields an lnkd.in shortlink, which carries no activity
 // or share id — and the app derives the URN it comments with by regexing
 // `share-NNN` / `activity-NNN` out of the URL. Left unexpanded, every
@@ -655,7 +854,7 @@ async function cmdLinkedInAction(id, action, params) {
 }
 
 // ============================================================
-// LinkedIn messaging (godmode inbox triage). Unlike cmdLinkedInAction above,
+// LinkedIn messaging (inbox triage). Unlike cmdLinkedInAction above,
 // these NEVER call tabs.update({active:true}) — the user's desktop must not
 // move while the inbox is read or replied to in the background.
 // ============================================================
