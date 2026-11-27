@@ -24,6 +24,15 @@ const sockets = new Map(WS_ENDPOINTS.map((url) => [url, { ws: null, reconnectAtt
 // Pending query promises keyed by query_id, for WS-routed Supabase lookups.
 const pendingQueries = {}
 
+// The page side of Ultra Command (`ultra_page` below). Loaded here, at the top
+// level, as a service worker requires. A failure to load must not take the
+// rest of the bridge down with it, so the command checks for the function.
+try {
+  importScripts('ultra-page.js')
+} catch (e) {
+  console.warn('[Orca] ultra-page.js did not load:', e && e.message)
+}
+
 // ============================================================
 // WebSocket lifecycle (per endpoint)
 // ============================================================
@@ -240,6 +249,11 @@ async function handleCommand(request) {
 
       case 'take_screenshot':
         return await cmdTakeScreenshot(id, params)
+
+      // Ultra Command: read a page's form, set a field or editor, press one
+      // element. Eval-free: a fixed function (ultra-page.js) run in the page.
+      case 'ultra_page':
+        return await cmdUltraPage(id, params)
 
       case 'linkedin_post_comment':
         return await cmdLinkedInAction(id, 'orca-post-comment', params)
@@ -823,6 +837,32 @@ async function cmdExecuteScript(id, params) {
     return success(id, { result: result?.result ?? null })
   } catch (e) {
     return error(id, e.message)
+  }
+}
+
+// ============================================================
+// Ultra Command (ultra-page.js)
+// ============================================================
+
+// Runs the one fixed page function in the tab's own world, so it can reach
+// the page's editors through their own objects. The tab is always named:
+// this never falls back to whichever tab happens to be active.
+async function cmdUltraPage(id, params) {
+  const { tab_id, op, args } = params || {}
+  if (!Number.isInteger(tab_id)) return error(id, 'tab_id is required')
+  if (typeof orcaUltraPage !== 'function') return error(id, 'ultra-page.js is not loaded')
+  try {
+    const results = await chrome.scripting.executeScript({
+      target: { tabId: tab_id },
+      world: 'MAIN',
+      func: orcaUltraPage,
+      args: [String(op || ''), args || {}],
+    })
+    const result = results?.[0]?.result
+    if (!result) return error(id, 'The page gave no answer')
+    return success(id, result)
+  } catch (e) {
+    return error(id, e.message || String(e))
   }
 }
 
