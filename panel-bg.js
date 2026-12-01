@@ -23,6 +23,8 @@
   const MENU_OPEN = 'orca-open-panel'
 
   let on = false
+  /** The look the app wears ('orcars' or 'default'); the panel wears the same. */
+  let theme = 'default'
   let asking = false
   /** Side panel pages that are open, by port. */
   const ports = new Set()
@@ -32,9 +34,9 @@
   const hasPanel = () => typeof chrome !== 'undefined' && !!chrome.sidePanel && typeof chrome.sidePanel.setOptions === 'function'
 
   function tellPages() {
-    chrome.runtime.sendMessage({ type: 'panel_status', on }).catch(() => {})
+    chrome.runtime.sendMessage({ type: 'panel_status', on, theme }).catch(() => {})
     for (const port of ports) {
-      try { port.postMessage({ event: 'panel_status', data: { on, connected: anyConnected() } }) } catch (_) { /* closed */ }
+      try { port.postMessage({ event: 'panel_status', data: { on, theme, connected: anyConnected() } }) } catch (_) { /* closed */ }
     }
   }
 
@@ -48,10 +50,19 @@
     })
   }
 
-  function set(next) {
+  function set(next, look) {
     if (!hasPanel()) next = false
-    if (next === on) return
+    const nextTheme = look === 'orcars' ? 'orcars' : 'default'
+    if (next === on) {
+      if (nextTheme !== theme) {
+        theme = nextTheme
+        try { chrome.storage.session.set({ orcaPanelTheme: theme }) } catch (_) { /* not available */ }
+        tellPages()
+      }
+      return
+    }
     on = next
+    theme = nextTheme
     try {
       const done = on
         ? chrome.sidePanel.setOptions({ path: PANEL_PATH, enabled: true })
@@ -59,7 +70,7 @@
       if (done && done.catch) done.catch(() => {})
     } catch (_) { /* this browser has no side panel */ }
     menus(on)
-    try { chrome.storage.session.set({ orcaPanelOn: on }) } catch (_) { /* not available */ }
+    try { chrome.storage.session.set({ orcaPanelOn: on, orcaPanelTheme: theme }) } catch (_) { /* not available */ }
     tellPages()
   }
 
@@ -69,7 +80,7 @@
     if (!anyConnected()) return
     asking = true
     sendQueryToDesktop('orca_panel_hello', {}, HELLO_TIMEOUT_MS)
-      .then((r) => set(!!(r && r.ultra === true)))
+      .then((r) => set(!!(r && r.ultra === true), r && r.theme))
       .catch(() => set(false))
       .finally(() => { asking = false })
   }
@@ -99,7 +110,7 @@
     /** Something the app pushed without being asked: `{ event, data }`. */
     onEvent(msg) {
       if (msg.event === 'panel_hello') {
-        set(!!(msg.data && msg.data.ultra === true))
+        set(!!(msg.data && msg.data.ultra === true), msg.data && msg.data.theme)
         return
       }
       for (const port of ports) {
@@ -112,7 +123,7 @@
       if (!msg || typeof msg.type !== 'string') return false
 
       if (msg.type === 'orca_panel_status') {
-        sendResponse({ on, connected: anyConnected() })
+        sendResponse({ on, theme, connected: anyConnected() })
         return true
       }
 
@@ -163,7 +174,7 @@
     if (port.name !== 'orca-panel' || !fromPanel(port.sender)) return
     ports.add(port)
     port.onDisconnect.addListener(() => ports.delete(port))
-    try { port.postMessage({ event: 'panel_status', data: { on, connected: anyConnected() } }) } catch (_) { /* closed */ }
+    try { port.postMessage({ event: 'panel_status', data: { on, theme, connected: anyConnected() } }) } catch (_) { /* closed */ }
   })
 
   if (chrome.contextMenus && chrome.contextMenus.onClicked) {
@@ -181,9 +192,10 @@
 
   // The worker was asleep: pick up where it left off, then ask again.
   try {
-    chrome.storage.session.get('orcaPanelOn').then((v) => {
+    chrome.storage.session.get(['orcaPanelOn', 'orcaPanelTheme']).then((v) => {
       if (v && v.orcaPanelOn === true && hasPanel()) {
         on = true
+        theme = v.orcaPanelTheme === 'orcars' ? 'orcars' : 'default'
         const done = chrome.sidePanel.setOptions({ path: PANEL_PATH, enabled: true })
         if (done && done.catch) done.catch(() => {})
         tellPages()

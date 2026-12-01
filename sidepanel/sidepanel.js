@@ -116,7 +116,14 @@
     document.querySelector('.ask').hidden = !on || !connected
   }
 
+  /** Wear the app's look: the console theme when the app is in it, otherwise the plain one. */
+  function setTheme(theme) {
+    if (theme === 'orcars') document.documentElement.dataset.theme = 'orcars'
+    else if (theme) delete document.documentElement.dataset.theme
+  }
+
   function setStatus(s) {
+    setTheme(s && s.theme)
     const was = on && connected
     on = !!(s && s.on)
     connected = !!(s && s.connected)
@@ -562,6 +569,7 @@
   function renderUltra(s) {
     if (!s) return
     snap = s
+    setTheme(s.theme)
     $('phase').textContent = PHASE_WORD[s.phase] || ''
     $('stopBtn').hidden = !(s.phase === 'thinking' || s.phase === 'speaking' || s.phase === 'acting')
 
@@ -605,6 +613,8 @@
       clear(box)
       const c = el('div', 'confirm')
       c.id = 'confirmCard'
+      c.dataset.state = card.state
+      c.dataset.kind = card.heading.startsWith('Press') ? 'commit' : 'other'
       c.appendChild(el('div', 'kind', card.heading))
       c.appendChild(el('div', 'sum', card.summary))
       if (card.sub) c.appendChild(el('div', 'csub', card.sub))
