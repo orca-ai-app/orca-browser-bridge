@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Orca</title>
+  <link rel="stylesheet" href="sidepanel.css">
+</head>
+<body>
+  <header class="top">
+    <div class="brand"><span class="dot" id="dot"></span><span>Orca</span></div>
+    <div class="where" id="where"></div>
+  </header>
+
+  <div class="notice" id="notice" hidden></div>
+
+  <main id="main">
+    <section class="block" id="pageBlock">
+      <h2>This page</h2>
+      <div id="pageState" class="muted">Looking…</div>
+      <div id="primary"></div>
+      <div id="people"></div>
+      <div id="company"></div>
+      <div id="brain"></div>
+      <div class="row-actions" id="pageActions">
+        <button type="button" class="btn" id="saveBtn">Save to Brain</button>
+        <button type="button" class="btn" id="taskBtn">Add a task</button>
+        <button type="button" class="btn strong" id="deepBtn" title="Sends this page to Claude through Ultra">Deeper look</button>
+      </div>
+      <div class="said" id="pageSaid" hidden></div>
+    </section>
+
+    <section class="block" id="ultraBlock">
+      <h2>Ultra <span class="phase" id="phase"></span></h2>
+      <div class="chips" id="chips"></div>
+      <div class="lines" id="lines"></div>
+      <div class="activity" id="activity" hidden></div>
+      <div id="card"></div>
+      <div class="error" id="ultraError" hidden></div>
+    </section>
+  </main>
+
+  <footer class="ask">
+    <div class="picked" id="picked" hidden></div>
+    <div class="ask-row">
+      <textarea id="box" rows="1" placeholder="Ask Orca, or say what to do with this page"></textarea>
+      <button type="button" class="btn strong" id="sendBtn">Send</button>
+      <button type="button" class="btn" id="stopBtn" hidden>Stop</button>
+    </div>
+  </footer>
+
+  <script src="sidepanel.js"></script>
+</body>
+</html>

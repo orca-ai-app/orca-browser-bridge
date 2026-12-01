@@ -33,6 +33,24 @@ try {
   console.warn('[Orca] ultra-page.js did not load:', e && e.message)
 }
 
+// The side panel (panel-bg.js). Off until the Orca app says this install has
+// it; loaded the same guarded way, and every call to it below is optional.
+try {
+  importScripts('panel-bg.js')
+} catch (e) {
+  console.warn('[Orca] panel-bg.js did not load:', e && e.message)
+}
+
+function panelHook(name, ...args) {
+  try {
+    const p = self.orcaPanel
+    return p && typeof p[name] === 'function' ? p[name](...args) : false
+  } catch (e) {
+    console.warn('[Orca] side panel hook failed:', name, e && e.message)
+    return false
+  }
+}
+
 // ============================================================
 // WebSocket lifecycle (per endpoint)
 // ============================================================
@@ -61,6 +79,7 @@ function connect(url) {
     console.log(`[Orca Bridge] Connected to Orca (${url})`)
     sock.reconnectAttempts = 0
     broadcastState()
+    panelHook('onLink')
   }
 
   ws.onmessage = async (event) => {
@@ -86,6 +105,13 @@ function connect(url) {
         ws.send(JSON.stringify(response))
         return
       }
+
+      // Something the desktop pushed without being asked: { event, data }.
+      // Only the side panel uses these.
+      if (typeof msg.event === 'string') {
+        panelHook('onEvent', msg)
+        return
+      }
     } catch (err) {
       console.error('[Orca Bridge] Message handling error:', err)
     }
@@ -95,6 +121,7 @@ function connect(url) {
     console.log(`[Orca Bridge] Disconnected from Orca (${url})`)
     if (sock.ws === ws) sock.ws = null
     broadcastState()
+    panelHook('onLink')
     scheduleReconnect(url)
   }
 
@@ -1071,6 +1098,7 @@ chrome.alarms.onAlarm.addListener((alarm) => {
     for (const ws of openSockets()) {
       ws.send(JSON.stringify({ type: 'keepalive' }))
     }
+    panelHook('onTick')
   }
   if (alarm.name === 'orca-draft-badge') {
     checkDraftBadge()
@@ -1086,6 +1114,9 @@ chrome.alarms.onAlarm.addListener((alarm) => {
 checkDraftBadge()
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  // The side panel's own messages first; it takes only its own.
+  if (panelHook('onMessage', msg, sender, sendResponse)) return true
+
   if (msg.type === 'get_status') {
     const connected = anyConnected()
     sendResponse({
@@ -1114,7 +1145,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 })
 
-chrome.commands.onCommand.addListener((command) => {
+chrome.commands.onCommand.addListener((command, tab) => {
+  if (panelHook('onCommand', command, tab)) return
   if (command === 'quick-capture') {
     chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
       if (tabs[0]) {

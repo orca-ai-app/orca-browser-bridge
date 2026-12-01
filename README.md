@@ -102,3 +102,10 @@ is enabled.
 The extension communicates only with the Orca app installed on your own computer. No data is
 sent to any external server by the extension itself. All processing, including any database
 access, is handled by the Orca desktop app using your own credentials.
+
+## Side panel
+
+From 3.10.0 the extension carries a side panel (who you know on the page in
+view, and Ultra Command by typing). It is off unless the Orca app on the same
+machine switches it on: an install without Ultra Command sees no panel, no
+extra menu items and no change to the popup or the floating button.

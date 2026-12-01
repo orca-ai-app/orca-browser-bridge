@@ -101,6 +101,10 @@
         sendResponse(whatsappCheckUnread())
         return true
 
+      case 'orca_page_people':
+        sendResponse(pagePeople())
+        return true
+
       default:
         // Don't respond to overlay messages (handled by overlay.js)
         if (action?.startsWith('orca_')) return false
@@ -634,6 +638,96 @@
     meta.imageCount = document.querySelectorAll('img').length
 
     return meta
+  }
+
+  // ============================================================
+  // Side panel: who and what is this page about?
+  // ============================================================
+  //
+  // Read-only, and nothing here leaves the browser except to the Orca app on
+  // this machine, which compares it with the owner's own contacts. A page
+  // with a password box is a sign-in page: it is reported as private and
+  // none of its text is read.
+
+  const PEOPLE_TEXT_MAX = 60000
+
+  function pagePeople() {
+    const url = window.location.href
+    const out = { url, title: document.title, kind: 'page', primary: null, names: [], emails: [], linkedin: [], text: '', selection: '', isPrivate: false }
+    try {
+      const pw = Array.from(document.querySelectorAll('input[type="password"]')).some((el) => el.offsetParent !== null)
+      if (pw) {
+        out.isPrivate = true
+        return out
+      }
+
+      const host = window.location.hostname.replace(/^www\./, '')
+      const path = window.location.pathname
+      const cleanTitle = (t) => String(t || '').replace(/^\(\d+\+?\)\s*/, '').split(/\s[|\u2013\u2014-]\s/)[0].trim()
+      const h1 = (document.querySelector('main h1, h1') || {}).textContent
+      const heading = String(h1 || '').replace(/\s+/g, ' ').trim()
+
+      if (/(^|\.)linkedin\.com$/.test(host)) {
+        if (/^\/in\/[^/]+/.test(path)) {
+          out.kind = 'linkedin_profile'
+          const name = heading || cleanTitle(document.title)
+          if (name) out.primary = { kind: 'person', name, linkedinUrl: window.location.origin + path }
+        } else if (/^\/company\/[^/]+/.test(path)) {
+          out.kind = 'linkedin_company'
+          const name = heading || cleanTitle(document.title)
+          if (name) out.primary = { kind: 'company', name }
+        } else if (/^\/(posts|feed\/update|pulse)\//.test(path)) {
+          out.kind = 'linkedin_post'
+        } else {
+          out.kind = 'linkedin'
+        }
+      } else if (document.querySelector('article, [itemtype*="Article"], meta[property="article:published_time"]')) {
+        out.kind = 'article'
+      }
+
+      const names = new Set()
+      const addName = (n) => {
+        const v = String(n || '').replace(/\s+/g, ' ').trim()
+        if (v.length >= 4 && v.length <= 80 && /\s/.test(v)) names.add(v)
+      }
+      document.querySelectorAll('meta[name="author"], meta[property="article:author"], meta[name="parsely-author"]').forEach((m) => {
+        const v = m.getAttribute('content') || ''
+        if (!/^https?:/i.test(v)) v.split(/,| and | & /).forEach(addName)
+      })
+      document.querySelectorAll('[rel="author"], [itemprop="author"] [itemprop="name"], [itemprop="author"]').forEach((el) => addName(el.textContent))
+      const walk = (node, depth) => {
+        if (!node || depth > 6) return
+        if (Array.isArray(node)) { node.forEach((n) => walk(n, depth + 1)); return }
+        if (typeof node !== 'object') return
+        const type = [].concat(node['@type'] || []).join(' ')
+        if (/Person/.test(type) && typeof node.name === 'string') addName(node.name)
+        Object.keys(node).forEach((k) => { if (k !== '@context') walk(node[k], depth + 1) })
+      }
+      document.querySelectorAll('script[type="application/ld+json"]').forEach((el) => {
+        try { walk(JSON.parse(el.textContent || 'null'), 0) } catch (_) { /* not JSON */ }
+      })
+      out.names = Array.from(names).slice(0, 40)
+
+      const emails = new Set()
+      const profiles = new Set()
+      document.querySelectorAll('a[href]').forEach((a) => {
+        const href = a.getAttribute('href') || ''
+        if (/^mailto:/i.test(href)) {
+          const addr = decodeURIComponent(href.slice(7).split('?')[0]).trim().toLowerCase()
+          if (/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(addr)) emails.add(addr)
+        } else if (/linkedin\.com\/in\/[^/?#]+/i.test(href)) {
+          profiles.add(href.split('?')[0].split('#')[0])
+        }
+      })
+      out.emails = Array.from(emails).slice(0, 40)
+      out.linkedin = Array.from(profiles).slice(0, 80)
+
+      out.text = extractReadableText().slice(0, PEOPLE_TEXT_MAX)
+      out.selection = String(window.getSelection ? window.getSelection() : '').replace(/\s+/g, ' ').trim().slice(0, 4000)
+    } catch (e) {
+      out.error = String((e && e.message) || e)
+    }
+    return out
   }
 
   // ============================================================
@@ -1570,28 +1664,4 @@
       chats: unreadChats,
     }
   }
-
-  // ============================================================
-
-  window.addEventListener('message', (event) => {
-    if (event.source !== window) return
-    if (!event.data || event.data.source !== 'orca-bridge-page') return
-
-    const { action, ...params } = event.data
-
-    const respond = (result) => {
-      window.postMessage({ source: 'orca-bridge-content', action, ...result }, '*')
-    }
-
-    switch (action) {
-      case 'orca-create-post':
-        handleLinkedInPost(params).then(respond)
-        break
-      case 'orca-post-comment':
-        handleLinkedInComment(params).then(respond)
-        break
-      default:
-        respond({ error: `Unknown bridge action: ${action}` })
-    }
-  })
 })()

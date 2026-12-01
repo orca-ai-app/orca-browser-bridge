@@ -433,3 +433,26 @@ testBtn.addEventListener('click', () => {
 })
 
 loadStatus()
+
+// ============================================================
+// Side panel (only when the Orca app has switched it on for this install)
+// ============================================================
+
+;(function () {
+  const row = document.getElementById('panelRow')
+  const btn = document.getElementById('panelBtn')
+  if (!row || !btn || !chrome.sidePanel || typeof chrome.sidePanel.open !== 'function') return
+  chrome.runtime.sendMessage({ type: 'orca_panel_status' }, (s) => {
+    void chrome.runtime.lastError
+    if (s && s.on) row.style.display = ''
+  })
+  // The window is found now, so the press itself can open the panel: the
+  // browser only opens one in direct answer to a press.
+  let windowId = null
+  chrome.windows.getCurrent((w) => { if (w) windowId = w.id })
+  btn.addEventListener('click', () => {
+    if (windowId === null) return
+    const opening = chrome.sidePanel.open({ windowId })
+    if (opening && opening.then) opening.then(() => window.close()).catch(() => {})
+  })
+})()
